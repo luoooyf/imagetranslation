@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>LDWnodesystem</title>
+  <style>
+    :root { --hud: rgba(255,255,255,.65); --hud2: rgba(0, 0, 0, 0.28); --yellow: #FCFF45; }
+    html, body { margin:0; height:100%; background:#000000; overflow:hidden; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+    .stage { position:relative; width:100vw; height:100vh; }
+
+    .stage > img{
+      position:absolute; inset:0;
+      width:100%; height:100%;
+      object-fit:cover; 
+      display:block;
+      filter: contrast(1.05) saturate(1.05);
+    }
+
+    canvas { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+
+    .scanlines {
+      position:absolute; inset:0; pointer-events:none;
+      background:
+        repeating-linear-gradient(
+          to bottom,
+          rgba(255,255,255,0.04) 0px,
+          rgba(255,255,255,0.04) 1px,
+          rgba(0,0,0,0) 2px,
+          rgba(0,0,0,0) 4px
+        );
+      mix-blend-mode: overlay;
+      opacity: .35;
+      animation: drift 6s linear infinite;
+    }
+    .grain {
+      position:absolute; inset:-20%; pointer-events:none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='.25'/%3E%3C/svg%3E");
+      background-size: 220px 220px;
+      mix-blend-mode: overlay;
+      opacity: .25;
+      animation: grain 1.2s steps(2) infinite;
+    }
+    @keyframes drift { 0%{transform:translateY(0)} 100%{transform:translateY(20px)} }
+    @keyframes grain { 0%{transform:translate(0,0)} 25%{transform:translate(-2%,1%)} 50%{transform:translate(1%,-2%)} 75%{transform:translate(2%,2%)} 100%{transform:translate(0,0)} }
+
+    .corners {
+      position:absolute; inset:18px; pointer-events:none;
+      border: 1px solid rgba(255,255,255,.08);
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.03);
+      opacity:.65;
+    }
+    .controls {
+      position:absolute;
+      left:16px;
+      bottom:16px;
+      z-index:5;
+      display:flex;
+      flex-direction:column;
+      gap:8px;
+      align-items:flex-start;
+      padding:10px 12px;
+      background: rgba(0,0,0,0.45);
+      border: 1px solid rgba(255,255,255,0.15);
+      color: rgba(255,255,255,0.85);
+      font-size: 12px;
+      letter-spacing: 0.2px;
+      backdrop-filter: blur(4px);
+    }
+    .controls input[type="file"] {
+      color: rgba(255,255,255,0.85);
+      font-size: 12px;
+    }
+    .controls .row {
+      display:flex;
+      align-items:center;
+      gap:8px;
+      white-space:nowrap;
+    }
+    .controls input[type="range"] {
+      width: 140px;
+    }
+    .controls button {
+      font-size: 12px;
+      padding: 3px 8px;
+      color: rgba(255,255,255,0.85);
+      background: rgba(255,255,255,0.08);
+      border: 1px solid rgba(255,255,255,0.2);
+      cursor: pointer;
+    }
+    .controls.is-hidden {
+      display: none;
+    }
+    .controls .hint {
+      color: rgba(255,255,255,0.6);
+      font-size: 11px;
+      letter-spacing: 0.2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <img src="Robotarm.png" alt="">
+    <canvas id="hud"></canvas>
+    <div class="controls">
+      <div class="row">
+        <label>
+          Upload image
+          <input id="imageInput" type="file" accept="image/*">
+        </label>
+      </div>
+      <div class="row">
+        <label for="nodeCount">Nodes</label>
+        <input id="nodeCount" type="range" min="6" max="36" step="1" value="18">
+        <span id="nodeCountValue">18</span>
+      </div>
+      <div class="row">
+        <label for="speedControl">Change speed</label>
+        <input id="speedControl" type="range" min="0.6" max="4.0" step="0.1" value="2.0">
+        <span id="speedValue">2.0s</span>
+      </div>
+      <div class="row">
+        <button id="pauseToggle" type="button">Pause</button>
+        <button id="downloadBtn" type="button">Download</button>
+        <button id="recordBtn" type="button">Record</button>
+        <span id="recordStatus"></span>
+      </div>
+      <div class="hint">H to hide panel</div>
+    </div>
+    <div class="corners"></div>
+    <div class="scanlines"></div>
+    <div class="grain"></div>
+  </div>
+
+  <script>
+    const bgImg = document.querySelector('.stage > img');
+    const imageInput = document.getElementById('imageInput');
+    const controls = document.querySelector('.controls');
+    const nodeCountInput = document.getElementById('nodeCount');
+    const nodeCountValue = document.getElementById('nodeCountValue');
+    const speedControl = document.getElementById('speedControl');
+    const speedValue = document.getElementById('speedValue');
+    const pauseToggle = document.getElementById('pauseToggle');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const recordBtn = document.getElementById('recordBtn');
+    const recordStatus = document.getElementById('recordStatus');
+    const canvas = document.getElementById('hud');
+    const ctx = canvas.getContext('2d');
+
+    const sampleCanvas = document.createElement('canvas');
+    const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+    let hasSampleImage = false;
+    let edgePoints = [];
+    const EDGE_STEP = 6;
+    const EDGE_THRESHOLD = 0.22;
+    const EDGE_MAX_POINTS = 3000;
+
+    function loadImageToSample(img) {
+      const w = Math.max(1, img.naturalWidth || img.width);
+      const h = Math.max(1, img.naturalHeight || img.height);
+      sampleCanvas.width = w;
+      sampleCanvas.height = h;
+      sampleCtx.clearRect(0, 0, w, h);
+      sampleCtx.drawImage(img, 0, 0, w, h);
+      hasSampleImage = true;
+      buildEdgePoints();
+      assignEdgeTargets(0);
+    }
+
+    imageInput.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const url = URL.createObjectURL(file);
+      bgImg.onload = () => {
+        loadImageToSample(bgImg);
+        URL.revokeObjectURL(url);
+      };
+      bgImg.src = url;
+    });
+
+    if (bgImg.complete) {
+      loadImageToSample(bgImg);
+    } else {
+      bgImg.addEventListener('load', () => loadImageToSample(bgImg), { once: true });
+    }
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(innerWidth * dpr);
+      canvas.height = Math.floor(innerHeight * dpr);
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    function hash(n){
+      const s = Math.sin(n) * 43758.5453123;
+      return s - Math.floor(s); 
+    }
+    function noise2(x,y,t){
+      const n = x*127.1 + y*311.7 + t*74.7;
+      return hash(n);
+    }
+
+    let nodeCount = 18;
+    let targetIntervalBase = 2.0;
+    let isPaused = false;
+    let recorder = null;
+    let recordedChunks = [];
+    let recordIncludeBackground = false;
+    const nodes = [];
+    let nextRespawn = 0;
+
+    function makeNode(i){
+    const seed = 10 + i*17.13;
+    const x = 0.1 + noise2(seed, 1.1, 0) * 0.8;
+    const y = 0.1 + noise2(seed, 2.2, 0) * 0.8;
+
+  return {
+    id: String(i),
+    seed,
+    value: +(noise2(seed, 777.7, 0) * 999).toFixed(2),
+    valueFrom: 0,
+    valueTo: 0,
+    valueT0: 0,
+    valueT1: 0,
+    x, y,
+    cx:x, cy:y,
+    tx:x, ty:y,
+    vx:0, vy:0,
+    life: 1,
+    born: 0,
+    nextTarget: 0,
+    activity: 1
+  };
+}
+
+function syncNodesCount(t){
+  const desired = nodeCount;
+  if (nodes.length < desired) {
+    for (let i = nodes.length; i < desired; i++) nodes.push(makeNode(i));
+  } else if (nodes.length > desired) {
+    nodes.length = desired;
+  }
+  if (edgePoints.length) assignEdgeTargets(t);
+}
+
+syncNodesCount(0);
+
+
+    function toPx(rx, ry) {
+      return [rx * innerWidth, ry * innerHeight];
+    }
+
+    let dynLinks = [];
+    let nextRelink = 0;
+
+    function pickIndex(n, t, max){
+      const r = noise2(n.seed, 123.456, t);
+      return Math.floor(r * max);
+    }
+
+    function regenerateLinks(t){
+  dynLinks = [];
+  const TOTAL = nodes.length;
+
+  const R = Math.min(innerWidth, innerHeight) * 0.28;
+  const R2 = R * R;
+
+  const MAX_DEG = 3;
+
+  for (let i = 0; i < TOTAL; i++){
+    const a = nodes[i];
+    if (a.life <= 0.02) continue;
+
+    const cand = [];
+    for (let j = 0; j < TOTAL; j++){
+      if (i === j) continue;
+      const b = nodes[j];
+      if (b.life <= 0.02) continue;
+
+      const dx = (a._x - b._x) * innerWidth;
+      const dy = (a._y - b._y) * innerHeight;
+      const d2 = dx*dx + dy*dy;
+
+      if (d2 < R2) cand.push({ b, d2 });
+    }
+
+    cand.sort((p,q)=>p.d2-q.d2);
+
+    const take = Math.min(MAX_DEG, cand.length);
+    for (let k = 0; k < take; k++){
+      const b = cand[k].b;
+
+      if (noise2(a.seed, b.seed, t*0.8 + k) < 0.18) continue;
+
+      const w = 1 - Math.min(1, cand[k].d2 / R2);
+      dynLinks.push([a, b, w]);
+    }
+  }
+}
+
+function drawMiniBox(x, y, t, seed) {
+  const w = 34, h = 22;
+  const jx = (noise2(seed, 11.1, t*0.18) - 0.5) * 0.9;
+  const jy = (noise2(seed, 22.2, t*0.18 + 10) - 0.5) * 0.9;
+
+  ctx.save();
+  ctx.translate(jx, jy);
+
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255,255,255,.55)';
+  ctx.strokeRect(x, y, w, h);
+
+  ctx.restore();
+}
+
+function buildEdgePoints() {
+  if (!hasSampleImage) return;
+  const w = sampleCanvas.width;
+  const h = sampleCanvas.height;
+  const img = sampleCtx.getImageData(0, 0, w, h).data;
+  edgePoints = [];
+
+  function lumAt(ix, iy) {
+    const idx = (iy * w + ix) * 4;
+    return (img[idx] * 0.299 + img[idx + 1] * 0.587 + img[idx + 2] * 0.114) / 255;
+  }
+
+  for (let y = EDGE_STEP; y < h - EDGE_STEP; y += EDGE_STEP) {
+    for (let x = EDGE_STEP; x < w - EDGE_STEP; x += EDGE_STEP) {
+      const l = lumAt(x, y);
+      const lr = lumAt(x + EDGE_STEP, y);
+      const ld = lumAt(x, y + EDGE_STEP);
+      const edge = Math.abs(l - lr) + Math.abs(l - ld);
+      if (edge > EDGE_THRESHOLD) edgePoints.push({ x, y });
+    }
+  }
+
+  if (edgePoints.length > EDGE_MAX_POINTS) {
+    const pruned = [];
+    const step = Math.ceil(edgePoints.length / EDGE_MAX_POINTS);
+    for (let i = 0; i < edgePoints.length; i += step) pruned.push(edgePoints[i]);
+    edgePoints = pruned;
+  }
+}
+
+function coverTransform() {
+  const iw = bgImg.naturalWidth || sampleCanvas.width || 1;
+  const ih = bgImg.naturalHeight || sampleCanvas.height || 1;
+  const sw = innerWidth || 1;
+  const sh = innerHeight || 1;
+  const scale = Math.max(sw / iw, sh / ih);
+  return {
+    scale,
+    offsetX: (sw - iw * scale) * 0.5,
+    offsetY: (sh - ih * scale) * 0.5
+  };
+}
+
+function imagePointToScreenNorm(px, py) {
+  if (!hasSampleImage) return null;
+  const sw = innerWidth || 1;
+  const sh = innerHeight || 1;
+  const tf = coverTransform();
+  const sx = px * tf.scale + tf.offsetX;
+  const sy = py * tf.scale + tf.offsetY;
+  return { x: sx / sw, y: sy / sh };
+}
+
+function setNodeTargetFromEdge(n, t) {
+  if (!edgePoints.length) return;
+  let pick = null;
+  for (let tries = 0; tries < 6; tries++) {
+    const idx = Math.floor(noise2(n.seed, 55.5 + tries * 11.7, t) * edgePoints.length);
+    const p = edgePoints[idx];
+    const sn = imagePointToScreenNorm(p.x, p.y);
+    if (!sn) break;
+    if (sn.x >= 0 && sn.x <= 1 && sn.y >= 0 && sn.y <= 1) {
+      pick = sn;
+      break;
+    }
+  }
+  if (!pick) {
+    const p = edgePoints[Math.floor(noise2(n.seed, 99.9, t) * edgePoints.length)];
+    pick = imagePointToScreenNorm(p.x, p.y);
+  }
+  if (pick) {
+    n.tx = clamp01(pick.x);
+    n.ty = clamp01(pick.y);
+    n.valueFrom = Number.isFinite(n.value) ? n.value : 0;
+    n.valueTo = +(noise2(n.tx * 99, n.ty * 99, n.seed) * 999).toFixed(2);
+    n.valueT0 = t;
+    n.valueT1 = t + Math.max(0.6, targetIntervalBase);
+  }
+}
+
+function assignEdgeTargets(t) {
+  if (!edgePoints.length) return;
+  for (const n of nodes) {
+    setNodeTargetFromEdge(n, t);
+    n.nextTarget = t + targetIntervalBase + noise2(n.seed, 12.3, t) * (targetIntervalBase * 0.9);
+  }
+}
+
+function drawRedPoint(x,y, t) {
+    ctx.save();
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--yellow').trim() || '#FCFF45';
+    ctx.strokeStyle = 'rgba(255,255,255,1)';
+    ctx.lineWidth = 1;
+
+    const s = 5.2; 
+    ctx.fillRect(x - s/2, y - s/2, s, s);
+
+    const pulse = 6 + Math.sin(t*4)*1.2;
+    ctx.strokeRect(x - pulse, y - pulse, pulse*2, pulse*2);
+
+    ctx.restore();
+}
+
+    function drawTinyCoord(x,y, value) {
+      ctx.save();
+      ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+      ctx.fillStyle = 'rgba(252,255,69,1)';
+      ctx.fillText(value, x+8, y-8);
+      ctx.restore();
+    }
+    
+    function retarget(n, t){
+      const RANGE = 0.22;
+      const rx = (noise2(n.seed, 10.1, t*0.25) - 0.5) * RANGE;
+      const ry = (noise2(n.seed, 20.2, t*0.25) - 0.5) * RANGE;
+
+      n.tx = clamp01(n.x + rx);
+      n.ty = clamp01(n.y + ry);
+       }
+
+    function clamp01(v){ return Math.max(0.05, Math.min(0.95, v)); }
+
+    function flowAngle(x, y, t, seed){
+      const n = noise2(x*2.0 + seed, y*2.0 - seed, t*0.35);
+      return n * Math.PI * 2;
+    }
+
+    function updateUi(){
+      nodeCountValue.textContent = String(nodeCount);
+      speedValue.textContent = `${targetIntervalBase.toFixed(1)}s`;
+      pauseToggle.textContent = isPaused ? 'Resume' : 'Pause';
+      if (recorder && recorder.state === 'recording') {
+        recordBtn.textContent = 'Stop';
+        recordStatus.textContent = 'REC';
+      } else {
+        recordBtn.textContent = 'Record';
+        recordStatus.textContent = '';
+      }
+    }
+
+    nodeCountInput.addEventListener('input', () => {
+      nodeCount = Math.max(6, Math.min(36, Number(nodeCountInput.value)));
+      syncNodesCount(performance.now() / 1000 * 0.25);
+      updateUi();
+    });
+
+    speedControl.addEventListener('input', () => {
+      targetIntervalBase = Math.max(0.6, Math.min(4.0, Number(speedControl.value)));
+      updateUi();
+    });
+
+    pauseToggle.addEventListener('click', () => {
+      isPaused = !isPaused;
+      updateUi();
+      if (!isPaused) requestAnimationFrame(step);
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      const out = document.createElement('canvas');
+      out.width = canvas.width;
+      out.height = canvas.height;
+      const outCtx = out.getContext('2d');
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      outCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      if (bgImg.complete && (bgImg.naturalWidth || bgImg.width)) {
+        const iw = bgImg.naturalWidth || bgImg.width;
+        const ih = bgImg.naturalHeight || bgImg.height;
+        const tf = coverTransform();
+        outCtx.save();
+        outCtx.filter = 'contrast(1.05) saturate(1.05)';
+        outCtx.drawImage(bgImg, tf.offsetX, tf.offsetY, iw * tf.scale, ih * tf.scale);
+        outCtx.restore();
+      }
+
+      outCtx.drawImage(canvas, 0, 0, out.width, out.height);
+      drawScanlines(outCtx);
+
+      out.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'square.png';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+      }, 'image/png');
+    });
+
+    function drawScanlines(targetCtx) {
+      const w = innerWidth;
+      const h = innerHeight;
+      targetCtx.save();
+      targetCtx.globalAlpha = 0.35;
+      targetCtx.fillStyle = 'rgba(255,255,255,0.04)';
+      for (let y = 0; y < h; y += 4) {
+        targetCtx.fillRect(0, y, w, 1);
+      }
+      targetCtx.restore();
+    }
+
+    recordBtn.addEventListener('click', () => {
+      if (recorder && recorder.state === 'recording') {
+        recorder.stop();
+        return;
+      }
+      const stream = canvas.captureStream(30);
+      recordedChunks = [];
+      recorder = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size) recordedChunks.push(e.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'square.webm';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        recordedChunks = [];
+        recordIncludeBackground = false;
+        updateUi();
+      };
+      recordIncludeBackground = true;
+      recorder.start();
+      updateUi();
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'h' || e.key === 'H') {
+        controls.classList.toggle('is-hidden');
+      }
+    });
+
+    updateUi();
+
+    function step(tMs) {
+      if (isPaused) return;
+      const t = tMs / 1000 * 0.25;
+      ctx.clearRect(0,0,innerWidth,innerHeight);
+      const SMOOTH = 0.05;
+
+      if (recordIncludeBackground && bgImg.complete && (bgImg.naturalWidth || bgImg.width)) {
+        const iw = bgImg.naturalWidth || bgImg.width;
+        const ih = bgImg.naturalHeight || bgImg.height;
+        const tf = coverTransform();
+        ctx.save();
+        ctx.filter = 'contrast(1.05) saturate(1.05)';
+        ctx.drawImage(bgImg, tf.offsetX, tf.offsetY, iw * tf.scale, ih * tf.scale);
+        ctx.restore();
+      }
+
+      const shakeX = (noise2(1.2, 3.4, t) - 0.5) * 0.35;
+      const shakeY = (noise2(5.6, 7.8, t) - 0.5) * 0.35;
+
+      if (t > nextRelink) {
+      regenerateLinks(t);
+      nextRelink = t + 0.15 + noise2(9.9, 8.8, t) * 0.30; 
+      }
+
+      if (t > nextRespawn) {
+  const changeN = 3 + Math.floor(noise2(7.7, 8.8, t) * 4); 
+  for (let k=0;k<changeN;k++){
+    const idx = Math.floor(noise2(99.1, k*3.3, t) * nodes.length);
+    const n = nodes[idx];
+
+    const nx = 0.06 + noise2(n.seed, 101.1, t) * 0.88;
+    const ny = 0.06 + noise2(n.seed, 202.2, t) * 0.88;
+
+    n.x = nx; n.y = ny;
+    n.tx = nx; n.ty = ny;
+    n.cx = nx; n.cy = ny;
+    n.vx = 0;  n.vy = 0;
+
+    n.life = 0;  
+    n.born = t;
+  }
+
+  nextRespawn = t + 0.35 + noise2(1.2, 3.4, t) * 0.55; 
+}
+
+      const SPEED = 0.0009;
+      const TURN  = 0.04;
+      const DAMP  = 0.92; 
+
+const V = 0.00055;  
+const WOB = 0.00025; 
+
+for (const n of nodes) {
+  n.life = Math.max(0, n.life - 0.0022);
+
+  if (edgePoints.length) {
+    if (t > n.nextTarget) {
+      setNodeTargetFromEdge(n, t);
+      n.nextTarget = t + targetIntervalBase + noise2(n.seed, 12.3, t) * (targetIntervalBase * 0.9);
+    }
+    const pull = 0.08;
+    n.cx += (n.tx - n.cx) * pull;
+    n.cy += (n.ty - n.cy) * pull;
+    const jitter = 0.0002;
+    n.cx += (noise2(n.seed, 3.3, t * 0.6) - 0.5) * jitter;
+    n.cy += (noise2(n.seed, 6.6, t * 0.6) - 0.5) * jitter;
+    n.cx = clamp01(n.cx);
+    n.cy = clamp01(n.cy);
+    n._x = n.cx;
+    n._y = n.cy;
+  } else {
+    const ang = flowAngle(n.cx, n.cy, t, n.seed);
+    const fx = Math.cos(ang);
+    const fy = Math.sin(ang);
+
+    const wobX = (noise2(n.seed, 3.3, t*0.6) - 0.5) * WOB;
+    const wobY = (noise2(n.seed, 6.6, t*0.6) - 0.5) * WOB;
+
+    n.cx = n.cx + fx * V + wobX;
+    n.cy = n.cy + fy * V + wobY;
+
+    if (n.cx < 0.05) n.cx = 0.05, n.seed += 1.7;
+    if (n.cx > 0.95) n.cx = 0.95, n.seed += 2.1;
+    if (n.cy < 0.05) n.cy = 0.05, n.seed += 2.9;
+    if (n.cy > 0.95) n.cy = 0.95, n.seed += 3.3;
+
+    n._x = n.cx;
+    n._y = n.cy;
+  }
+
+  if (hasSampleImage) {
+    const sx = Math.min(sampleCanvas.width - 1, Math.max(0, Math.floor(n._x * sampleCanvas.width)));
+    const sy = Math.min(sampleCanvas.height - 1, Math.max(0, Math.floor(n._y * sampleCanvas.height)));
+    const pixel = sampleCtx.getImageData(sx, sy, 1, 1).data;
+    const lum = (pixel[0] * 0.299 + pixel[1] * 0.587 + pixel[2] * 0.114) / 255;
+    n.activity = lum;
+  } else {
+    n.activity = 1;
+  }
+}
+
+
+      ctx.save();
+      ctx.translate(shakeX, shakeY);
+      ctx.lineWidth = 1;
+
+      for (const [na, nb, w] of dynLinks) {
+        const [ax, ay] = toPx(na._x, na._y);
+        const [bx, by] = toPx(nb._x, nb._y);
+
+        const alpha = 0.10 + w * 0.25;
+        ctx.strokeStyle = `rgba(255,255,255,${alpha})`;
+
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      nodes.forEach((n, i) => {
+        const [x,y] = toPx(n._x, n._y);
+
+        n.life = Math.min(1, (t - n.born) / 0.35);
+        ctx.globalAlpha = (0.15 + n.life * 0.85) * (0.35 + n.activity * 0.65);
+
+        drawRedPoint(x+shakeX, y+shakeY, t);
+
+        let val = n.value;
+        if (n.valueT1 > n.valueT0) {
+          const p = Math.max(0, Math.min(1, (t - n.valueT0) / (n.valueT1 - n.valueT0)));
+          val = n.valueFrom + (n.valueTo - n.valueFrom) * p;
+          if (p >= 1) n.value = n.valueTo;
+        }
+        drawTinyCoord(x+shakeX, y+shakeY, `${val.toFixed(2)}`);
+
+        //drawMiniBox(x+10+shakeX, y-10+shakeY, t, i*13.7+7.3);
+
+        ctx.globalAlpha = 1;
+      });
+
+      requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  </script>
+</body>
+</html>
